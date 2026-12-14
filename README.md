@@ -9,8 +9,8 @@ Download here at [GameBanana](https://gamebanana.com/mods/756694) and install wi
 ---
 There is a toggle in Settings under Hotkeys where players can toggle ON/OFF the uwu chat as well as the faces that are added at the end of the message.
 
-EXAMPLES - 
-"Let's go for the Rejuvenator!" -> "Wet's go fow da Wejuvenyatow ^-^!"
+EXAMPLES -<br>
+"Let's go for the Rejuvenator!" -> "Wet's go fow da Wejuvenyatow ^-^!" <br>
 "I'll deal with the troopers" -> "I'ww deaw with da twoopews UvU"
 
 This replaces chat.vxml_c and citadel_hud_top_bar_chat.vxml_c so mods that change those two files will probably clash with it, make sure this is higher in your load order.
