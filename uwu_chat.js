@@ -34,10 +34,16 @@
   // main on/off uses c_minpitch, also unused (default 0 = on)
   var ENABLED_STORE = { panelId: "UwuStore_Enabled", convar: "c_minpitch", max: 90, snap: 45 };
   var FACES_STORE = { panelId: "UwuStore_Faces", convar: "c_maxpitch", max: 90, snap: 45 };
+  // send setting uses c_maxyaw, another camera convar nothing uses (default 135 = off)
+  var SEND_STORE = { panelId: "UwuStore_Send", convar: "c_maxyaw", max: 90, snap: 45 };
   var ATTRIBUTE_OUTPUT = "uwu_out", ATTRIBUTE_ORIGINAL = "uwu_src", ATTRIBUTE_COUNT = "uwu_count";
   var MAX_UWUFIES_PER_LABEL = 3;
   var ENABLED_ROW_ID = "UwuSettings_Enabled";
   var FACES_ROW_ID = "UwuSettings_Faces";
+  var SEND_ROW_ID = "UwuSettings_Send";
+  // remember what player sent so the msg doesnt get uwufied twice when it comes back
+  var ATTRIBUTE_SENT = "uwu_sent", MAX_REMEMBERED_SENT = 10;
+  var MAX_MESSAGE_LENGTH = 1024; // same as maxchars on the chat input
 
   // =========== TEXT ===========
   // lowercase faces 
@@ -182,6 +188,20 @@
   // faces: middle = off, anything else = on
   function readFacesOn() { var position = readStorePosition(FACES_STORE); return !(position > 0.25 && position < 0.75); }
   function writeFacesOn(facesOn) { writeStorePosition(FACES_STORE, facesOn ? 1 : 0.5); }
+  // sending: middle = on, anything else = off
+  function readSendOn() { var position = readStorePosition(SEND_STORE); return position > 0.25 && position < 0.75; }
+  function writeSendOn(sendOn) { writeStorePosition(SEND_STORE, sendOn ? 0.5 : 1); }
+
+  // sent msgs live on the root panel so the chat box and the bubbles both see them
+  function readSent() {
+    try { return JSON.parse(rootPanel.GetAttributeString(ATTRIBUTE_SENT, "[]")); } catch (error) { return []; }
+  }
+  function rememberSent(text) {
+    var sent = readSent();
+    sent.push(text);
+    if (sent.length > MAX_REMEMBERED_SENT) sent.shift();
+    rootPanel.SetAttributeString(ATTRIBUTE_SENT, JSON.stringify(sent));
+  }
   // without formatting, Uwu and Uwu! are the same but Uwu and UWU are diff
   function withoutFormatting(text) { return text.replace(/<[^>]*>|&#?\w+;|\s+/g, ""); }
   function uwufyLabel(label, facesOn, faces) {
@@ -190,6 +210,12 @@
     if (!currentText || currentText.indexOf("{") !== -1) return; // empty or unresolved {s:...}
     var original = label.GetAttributeString(ATTRIBUTE_ORIGINAL, "");
     var output = label.GetAttributeString(ATTRIBUTE_OUTPUT, "");
+    // dont uwuify if msg was sent by player and is uwuified already
+    if (!original && readSent().some(function (sentText) { return withoutFormatting(sentText) === withoutFormatting(currentText); })) {
+      label.SetAttributeString(ATTRIBUTE_ORIGINAL, currentText);
+      label.SetAttributeString(ATTRIBUTE_OUTPUT, currentText);
+      return;
+    }
     if (original && currentText === original) { label.text = output; return; } // the game put the original back
     if (output && (currentText === output || withoutFormatting(currentText) === withoutFormatting(output))) return;
     var isRepeatPing = !!original && currentText.replace(/!+$/, "") === original.replace(/!+$/, "");
@@ -237,7 +263,7 @@
     return row;
   }
 
-  // main toggle row goes under team chat, then faces
+  // main toggle row goes under team chat, then faces, then send
   function ensureSettingsRows() {
     var teamChatRow = rootPanel.FindChildTraverse("ChatTeamBinder");
     while (isAlive(teamChatRow) && !teamChatRow.BHasClass("SettingsRow")) teamChatRow = teamChatRow.GetParent();
@@ -246,7 +272,45 @@
     var enabledRow = column.FindChildTraverse(ENABLED_ROW_ID);
     if (!isAlive(enabledRow)) enabledRow = addToggleRow(column, teamChatRow, ENABLED_ROW_ID, "Uwu chat", readEnabled(), writeEnabled);
     var facesRow = column.FindChildTraverse(FACES_ROW_ID);
-    if (!isAlive(facesRow)) addToggleRow(column, enabledRow, FACES_ROW_ID, "Uwu chat faces :3", readFacesOn(), writeFacesOn);
+    if (!isAlive(facesRow)) facesRow = addToggleRow(column, enabledRow, FACES_ROW_ID, "Uwu chat faces :3", readFacesOn(), writeFacesOn);
+    if (!isAlive(column.FindChildTraverse(SEND_ROW_ID))) {
+      addToggleRow(column, facesRow, SEND_ROW_ID, "Uwu my sent messages", readSendOn(), writeSendOn);
+    }
+  }
+
+  // =========== SENDING ===========
+  // chat.xml's enter key calls UwuChatSubmit() (SetPanelEvent from js got ignored by deadlock)
+  // uwufy what u typed then send it like the game does
+  // (same CitadelChatInputSubmitted event the buff timer mod uses to send chat)
+  var lastSendTime = 0;
+  function sendFromChatInput(chatInput) {
+    // stop double sends if enter fires twice
+    var now = Date.now();
+    if (now - lastSendTime < 100) return;
+    lastSendTime = now;
+    var typed = chatInput.text || "";
+    // leave empty msgs and /commands alone
+    if (readEnabled() && readSendOn() && typed.trim() && typed[0] !== "/") {
+      // no faces with </> cus other ppls bubbles eat them
+      var sending = uwufyWithTail(typed, readFacesOn(), FACES_WITHOUT_BRACKETS).slice(0, MAX_MESSAGE_LENGTH);
+      rememberSent(sending);
+      chatInput.text = sending;
+    }
+    $.DispatchEvent("CitadelChatInputSubmitted", chatInput);
+  }
+
+  // chat.xml calls this on enter, so it has to be global. if anything goes wrong it still sends like normal
+  // only the chat box copy sets it (the bubbles copy has no input and would break sending)
+  var chatInputPanel = contextPanel.FindChildTraverse("ChatInput");
+  if (chatInputPanel) {
+    var globalScope = typeof globalThis !== "undefined" ? globalThis : Function("return this")();
+    globalScope.UwuChatSubmit = function () {
+      try { sendFromChatInput(chatInputPanel); }
+      catch (error) {
+        $.Msg("[uwu] send failed, sending normally: " + error);
+        $.DispatchEvent("CitadelChatInputSubmitted", chatInputPanel);
+      }
+    };
   }
 
   // =========== LOOP ===========
@@ -261,6 +325,7 @@
     if (!messageList) { $.Schedule(0.5, start); return; }
     getStoreSlider(ENABLED_STORE);
     getStoreSlider(FACES_STORE);
+    getStoreSlider(SEND_STORE);
     tick();
   }
 
